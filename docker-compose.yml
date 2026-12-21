@@ -1,0 +1,34 @@
+services:
+  postgis:
+    image: postgis/postgis:16-3.4-alpine
+    container_name: open-catchment-postgis
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-hydro}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hydro_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-catchment_dss}
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./sql/001_postgis_schema.sql:/docker-entrypoint-initdb.d/001_postgis_schema.sql:ro
+      - postgis_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hydro -d catchment_dss"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: open-catchment-api
+    environment:
+      DATABASE_URL: postgresql://hydro:hydro_dev_password@postgis:5432/catchment_dss
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgis:
+        condition: service_healthy
+
+volumes:
+  postgis_data:
