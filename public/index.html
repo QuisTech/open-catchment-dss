@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Open Catchment DSS v2.0 — Real-Time GloFAS, PostGIS & OpenStreetMap Web GIS</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">DSS</div>
+      <div>
+        <h1>Open Catchment DSS <span class="ver-tag">v2.0</span></h1>
+        <p class="subtitle">PostGIS &bull; Live Copernicus GloFAS v4 &bull; geoBoundaries ADM1 &bull; OpenStreetMap</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span id="mode-pill" class="pill">Connecting to FastAPI...</span>
+      <select id="osm-preset" aria-label="OSM Overpass Area">
+        <option value="sokoto_rima">OSM Live: Sokoto-Rima</option>
+        <option value="abeokuta_ogun">OSM Live: Abeokuta (Ogun)</option>
+        <option value="makurdi_benue">OSM Live: Makurdi (Benue)</option>
+        <option value="lokoja_confluence">OSM Live: Lokoja Confluence</option>
+        <option value="abuja_usuma">OSM Live: Abuja (Usuma)</option>
+      </select>
+      <button id="btn-load-osm" class="btn btn-primary">Fetch Live OSM</button>
+      <label class="btn btn-ghost file-btn" title="Overlay any local GeoJSON FeatureCollection on the map">
+        Import GeoJSON
+        <input id="input-geojson-file" type="file" accept=".geojson,.json" hidden />
+      </label>
+      <button id="btn-export-geojson" class="btn btn-ghost">Export GeoJSON</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="map-wrap">
+      <div id="map"></div>
+      <div class="map-legend">
+        <div class="legend-title">Live Catchment Layers</div>
+        <div class="legend-row"><span class="dot dot-normal"></span> Normal Flow (GloFAS)</div>
+        <div class="legend-row"><span class="dot dot-watch"></span> Watch / Elevated (&gt;P75)</div>
+        <div class="legend-row"><span class="dot dot-warning"></span> Warning Flow</div>
+        <div class="legend-row"><span class="dot dot-critical"></span> Critical Flood</div>
+        <div class="legend-row"><span class="sq sq-wash-ok"></span> Real OSM Water Node (Verified)</div>
+        <div class="legend-row"><span class="sq sq-wash-warn"></span> OSM Node Needs Repair / Down</div>
+        <div class="legend-row"><span class="line-swatch"></span> Live OSM Waterway</div>
+      </div>
+      <div id="status-toast" class="toast hidden"></div>
+    </section>
+
+    <aside class="sidebar">
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">States/RBDA</div>
+          <div id="kpi-basins" class="kpi-value">--</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Live Gauges</div>
+          <div id="kpi-gauges" class="kpi-value text-accent">--</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">OSM WASH</div>
+          <div id="kpi-wash" class="kpi-value">--</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">OSM Live</div>
+          <div id="kpi-osm" class="kpi-value text-accent">0</div>
+        </div>
+      </div>
+
+      <div class="tabs">
+        <button class="tab active" data-tab="live">Live GloFAS</button>
+        <button class="tab" data-tab="rating">Rating CSV</button>
+        <button class="tab" data-tab="midsection">ISO 748</button>
+        <button class="tab" data-tab="wash">WASH / SQL</button>
+      </div>
+
+      <!-- TAB 1: Real Live Copernicus GloFAS Discharge & Open-Meteo Rainfall -->
+      <div id="tab-live" class="tab-panel active">
+        <div class="panel-header">
+          <div>
+            <h2 id="st-name">Loading live Copernicus GloFAS...</h2>
+            <p id="st-meta" class="muted">Select any river gauge marker on the map</p>
+          </div>
+          <span id="st-alert-badge" class="badge">--</span>
+        </div>
+
+        <div class="formula-box">
+          <div class="formula-title">Live Copernicus/ECMWF GloFAS v4 River Discharge</div>
+          <div class="metrics-row">
+            <span>Today Q: <strong id="gl-today">--</strong> m&sup3;/s</span>
+            <span>10d Fcst Peak: <strong id="gl-fcst">--</strong> m&sup3;/s</span>
+          </div>
+          <div class="metrics-row">
+            <span>90d Obs Peak: <strong id="gl-peak90">--</strong> m&sup3;/s</span>
+            <span>P75 Ref: <strong id="gl-p75">--</strong> m&sup3;/s</span>
+          </div>
+          <div class="metrics-row">
+            <span>90d Volume: <strong id="gl-vol">--</strong> MCM</span>
+            <span>30d Rain: <strong id="gl-rain">--</strong> mm</span>
+          </div>
+          <div class="meta-footnote" id="gl-source-note">Source: Copernicus GloFAS v4 + Open-Meteo</div>
+        </div>
+
+        <div class="btn-row">
+          <button id="btn-refresh-live" class="btn btn-primary">Refresh &amp; Persist Live Feed</button>
+        </div>
+
+        <div class="chart-card">
+          <h3>90-Day Observed + 10-Day Forecast Discharge &amp; Rainfall</h3>
+          <canvas id="hydroChart" height="195"></canvas>
+        </div>
+      </div>
+
+      <!-- TAB 2: Field Rating-Curve Calibrator + Real CSV Upload -->
+      <div id="tab-rating" class="tab-panel">
+        <div class="panel-header">
+          <div>
+            <h2>Stage-Discharge Rating Calibrator</h2>
+            <p class="muted">Upload field CSV or paste (stage_m, discharge_m3s) pairs</p>
+          </div>
+        </div>
+
+        <div class="upload-bar">
+          <label class="btn btn-primary file-btn">
+            Upload Field CSV
+            <input id="input-rc-csv" type="file" accept=".csv,.txt" hidden />
+          </label>
+          <button id="btn-rc-example" class="btn btn-ghost">Load WMO Example</button>
+        </div>
+
+        <textarea id="rc-input" rows="6" placeholder="stage_m, discharge_m3s&#10;0.95, 12.8&#10;1.45, 34.5&#10;..."></textarea>
+
+        <div class="persist-row">
+          <label class="checkbox-label">
+            <input id="chk-save-station" type="checkbox" checked />
+            Persist calibration to <strong id="rc-target-station">selected station</strong> in DB
+          </label>
+          <button id="btn-fit-rc" class="btn btn-primary">Fit &amp; Calibrate</button>
+        </div>
+
+        <div class="formula-box">
+          <div class="formula-title">Power-Law Fit: Q = a &middot; (h - h0)^b</div>
+          <code id="rc-formula">Upload a field CSV or click Fit &amp; Calibrate</code>
+          <div class="metrics-row">
+            <span>R&sup2;: <strong id="rc-r2">--</strong></span>
+            <span>NSE: <strong id="rc-nse">--</strong></span>
+            <span>RMSE: <strong id="rc-rmse">--</strong> m&sup3;/s</span>
+          </div>
+          <div class="meta-footnote" id="rc-save-status"></div>
+        </div>
+
+        <div class="lookup-row">
+          <label for="stage-lookup">Stage &rarr; Discharge:</label>
+          <input id="stage-lookup" type="number" step="0.1" min="0" value="3.0" />
+          <span class="unit">m</span>
+          <span id="stage-lookup-out" class="lookup-out">-- m&sup3;/s</span>
+        </div>
+
+        <div class="chart-card">
+          <h3>Fitted Rating Curve (Field Observations vs Model)</h3>
+          <canvas id="ratingChart" height="170"></canvas>
+        </div>
+      </div>
+
+      <!-- TAB 3: ISO 748 Current-Meter Calculator + Real CSV Upload -->
+      <div id="tab-midsection" class="tab-panel">
+        <div class="panel-header">
+          <div>
+            <h2>ISO 748 Mid-Section Discharge</h2>
+            <p class="muted">Real FastAPI computation + field CSV uploader</p>
+          </div>
+        </div>
+        <div class="upload-bar">
+          <label class="btn btn-primary file-btn">
+            Upload Gauging CSV
+            <input id="input-mid-csv" type="file" accept=".csv,.txt" hidden />
+          </label>
+          <button id="btn-reset-mid" class="btn btn-ghost">Load Sample Verticals</button>
+        </div>
+        <p class="helper">
+          Columns: <code>distance_m, depth_m, velocity_ms</code> (left bank to right bank):
+        </p>
+        <textarea id="midsection-input" rows="7">distance_m, depth_m, velocity_ms
+0, 0.0, 0.0
+2, 0.85, 0.42
+5, 1.65, 0.78
+8, 2.10, 0.94
+11, 1.50, 0.71
+14, 0.70, 0.35
+16, 0.0, 0.0</textarea>
+        <div class="btn-row">
+          <button id="btn-calc-mid" class="btn btn-primary">Compute via FastAPI</button>
+        </div>
+        <div class="formula-box">
+          <div class="formula-title">Computed Cross-Section Result</div>
+          <div class="metrics-row">
+            <span>Discharge Q: <strong id="mid-q">--</strong> m&sup3;/s</span>
+            <span>Area A: <strong id="mid-area">--</strong> m&sup2;</span>
+          </div>
+          <div class="metrics-row">
+            <span>Width: <strong id="mid-width">--</strong> m</span>
+            <span>Mean v: <strong id="mid-vel">--</strong> m/s</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 4: Real OpenStreetMap WASH Proximity & RBDA Scorecard -->
+      <div id="tab-wash" class="tab-panel">
+        <div class="panel-header">
+          <div>
+            <h2>Real OSM WASH &amp; Spatial Scorecard</h2>
+            <p id="wash-method-note" class="muted">Loading spatial query engine...</p>
+          </div>
+        </div>
+        <div class="lookup-row">
+          <label for="buffer-slider">Gauge Proximity Radius:</label>
+          <input id="buffer-slider" type="range" min="10" max="150" step="10" value="50" />
+          <strong id="buffer-val">50 km</strong>
+        </div>
+        <div id="rbda-scorecard" class="scorecard-box"></div>
+        <div id="wash-list" class="wash-list"></div>
+      </div>
+
+      <footer class="sidebar-footer">
+        MIT License &bull; <a href="https://github.com/QuisTech/open-catchment-dss" target="_blank" rel="noopener">GitHub: QuisTech/open-catchment-dss</a> &bull; Live Copernicus GloFAS v4, geoBoundaries (CC-BY 4.0) &amp; &copy; OpenStreetMap
+      </footer>
+    </aside>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" crossorigin=""></script>
+  <script src="app.js"></script>
+</body>
+</html>
